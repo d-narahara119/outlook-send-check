@@ -98,16 +98,34 @@ function checkMessage(subject, toAddresses, body) {
 }
 
 // ===== 送信イベントのハンドラー =====
+const LOG = (...a) => { try { console.log("[send-check]", ...a); } catch (e) {} };
+const TIMEOUT_MS = 4000;
+
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("timeout " + ms + "ms")), ms)),
+  ]);
+}
+
+async function runCheck() {
+  const item = Office.context.mailbox.item;
+  LOG("item取得", !!item);
+  const subject = await getAsync((cb) => item.subject.getAsync(cb));
+  LOG("subject取得", subject);
+  const toRecipients = await getAsync((cb) => item.to.getAsync(cb));
+  LOG("to取得", (toRecipients || []).length + "件");
+  const body = await getAsync((cb) => item.body.getAsync(Office.CoercionType.Text, cb));
+  LOG("body取得", (body || "").length + "文字");
+  const toAddresses = (toRecipients || []).map((r) => r.emailAddress);
+  return checkMessage(subject, toAddresses, body);
+}
+
 async function onMessageSendHandler(event) {
+  LOG("ハンドラー開始");
   try {
-    const item = Office.context.mailbox.item;
-    const subject = await getAsync((cb) => item.subject.getAsync(cb));
-    const toRecipients = await getAsync((cb) => item.to.getAsync(cb));
-    const body = await getAsync((cb) => item.body.getAsync(Office.CoercionType.Text, cb));
-
-    const toAddresses = (toRecipients || []).map((r) => r.emailAddress);
-    const warnings = checkMessage(subject, toAddresses, body);
-
+    const warnings = await withTimeout(runCheck(), TIMEOUT_MS);
+    LOG("警告件数", warnings.length);
     if (warnings.length > 0) {
       event.completed({
         allowEvent: false,
@@ -117,19 +135,29 @@ async function onMessageSendHandler(event) {
       event.completed({ allowEvent: true });
     }
   } catch (e) {
-    // チェック自体に失敗した場合も、メールを止めきらずに確認の上で送れるようにする
+    LOG("エラー", e);
     event.completed({
       allowEvent: false,
-      errorMessage: "【警告】送信前チェックを実行できませんでした。内容を確認してください。",
+      errorMessage: "【警告】送信前チェックを実行できませんでした。(" + String((e && e.message) || e) + ")",
     });
   }
 }
 
-if (typeof Office !== "undefined" && Office.actions) {
+// ハンドラー登録(Office.actions が使えるまで待ってから登録する)
+LOG("スクリプト読み込み", "Office=" + typeof Office, "actions=" + (typeof Office !== "undefined" && typeof Office.actions));
+function register() {
   Office.actions.associate("onMessageSendHandler", onMessageSendHandler);
+  LOG("ハンドラー登録完了");
+}
+if (typeof Office !== "undefined") {
+  if (Office.actions) {
+    register();
+  } else {
+    Office.onReady(() => register());
+  }
 }
 
 // テスト用(ブラウザでは無視される)
 if (typeof module !== "undefined") {
-  module.exports = { checkMessage };
+  module.exports = { checkMessage, sha256, onMessageSendHandler };
 }
